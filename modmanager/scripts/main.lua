@@ -148,31 +148,43 @@ local function toggle()
 end
 
 -- keep the menu button alive
-LoopAsync(Config.POLL_MS, function()
-  ExecuteInGameThread(function()
+-- Keep at most one game-thread task per timer, including during loading screens.
+local function pollEvery(ms, work)
+  local pending = false
+  LoopAsync(ms, function()
+    if pending then return false end
+    pending = true
+    local queued, reason = pcall(ExecuteInGameThread, function()
+      local ok, err = pcall(work)
+      pending = false
+      if not ok then Log("timer " .. ms .. "ms: " .. tostring(err)) end
+    end)
+    if not queued then
+      pending = false
+      Log("queue " .. ms .. "ms: " .. tostring(reason))
+    end
+    return false
+  end)
+end
+
+pollEvery(Config.POLL_MS, function()
     Trace("ensureButton start")
     local ok, err = pcall(Ui.ensureButton)
     Trace("ensureButton end")
     if not ok then Log("ensureButton: " .. tostring(err)) end
-  end)
-  return false
 end)
 
 -- pause menu button (checked often so it is there as soon as the menu opens)
-LoopAsync(400, function()
-  ExecuteInGameThread(function()
+pollEvery(400, function()
     Trace("ensurePause start")
     local ok, err = pcall(Ui.ensurePause)
     Trace("ensurePause end")
     if not ok then Log("ensurePause: " .. tostring(err)) end
-  end)
-  return false
 end)
 
 -- hover highlight
-LoopAsync(60, function()
-  ExecuteInGameThread(function() Trace("hoverTick start"); pcall(Ui.hoverTick); Trace("hoverTick end") end)
-  return false
+pollEvery(60, function()
+  Trace("hoverTick start"); pcall(Ui.hoverTick); Trace("hoverTick end")
 end)
 
 local function key(name, fallback) return (Key and Key[name]) or fallback end
@@ -180,13 +192,13 @@ local function key(name, fallback) return (Key and Key[name]) or fallback end
 RegisterKeyBind(key("LEFT_MOUSE_BUTTON", 0x01), function()
   ExecuteInGameThread(function() pcall(Ui.click) end)
 end)
-RegisterKeyBind(key(Config.KEY_TOGGLE, 0x77), function() ExecuteInGameThread(toggle) end)
+RegisterKeyBind(key(Config.KEY_TOGGLE, 0x79), function() ExecuteInGameThread(toggle) end)
 RegisterKeyBind(key("ESCAPE", 0x1B), function()
   ExecuteInGameThread(function() if Ui.isOpen() then Ui.close() end end)
 end)
 RegisterKeyBind(key("DOWN_ARROW", 0x28), function() ExecuteInGameThread(function() Ui.scroll(160) end) end)
 RegisterKeyBind(key("UP_ARROW", 0x26), function() ExecuteInGameThread(function() Ui.scroll(-160) end) end)
-RegisterKeyBind(key(Config.KEY_DUMP, 0x76), function()
+RegisterKeyBind(key(Config.KEY_DUMP, 0x7A), function()
   ExecuteInGameThread(function()
     local ok, err = pcall(Ui.dump, (MOD_DIR or ".") .. "/menu_dump.txt")
     if not ok then Log("dump failed: " .. tostring(err)) end
