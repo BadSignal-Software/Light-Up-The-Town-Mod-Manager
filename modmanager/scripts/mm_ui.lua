@@ -661,18 +661,40 @@ end
 
 local warned = 0
 -- Called by the poll loop. Makes sure the mods button exists on the current main menu.
-function M.ensureButton()
-  if S.button then
-    if valid(S.button) and S.ctxMain and valid(S.ctxMain.host) and hostOk(S.ctxMain.host) then return true end
-    S.button, S.panel, S.open = nil, nil, false
-    dropOwner("main"); dropClicks("panel"); dropClicks("detail")
+local function currentTitle()
+  local hosts = FindAllOf(C.MENU_HOST_CLASS or "W_MainMenu_C") or {}
+  for i = #hosts, 1, -1 do
+    local h = hosts[i]
+    local ok, live = pcall(function()
+      return valid(h) and not h:GetFName():ToString():match("^Default__")
+        and hostOk(h) and valid(h.WidgetTree.RootWidget)
+    end)
+    if ok and live then return h end
   end
+end
 
-  local texts = {}
-  for _, cn in ipairs({ "CommonTextBlock", "TextBlock" }) do
-    local l = FindAllOf(cn)
-    if l then for _, t in ipairs(l) do texts[#texts + 1] = t end end
+function M.ensureButton()
+  local host = currentTitle()
+  local id = host and objPath(host)
+  if S.button then
+    local b = resolve(S.mainButtonPath) or (valid(S.button) and S.button)
+    local ok, attached = pcall(function()
+      return b and id and id == S.mainHostPath and valid(b:GetParent())
+        and objPath(b:GetParent()) == objPath(host.WidgetTree.RootWidget)
+    end)
+    if ok and attached then return true end
+    if b then pcall(function() b:RemoveFromParent() end) end
+    if S.ctxMain and S.attach == S.ctxMain.attach then
+      S.panel, S.open = nil, false
+      dropClicks("panel"); dropClicks("detail")
+    end
+    S.button, S.ctxMain, S.mainButtonPath, S.mainHostPath = nil, nil, nil, nil
+    dropOwner("main")
   end
+  if not id then return false end
+
+  -- Scan only this menu. Old widgets can survive travel until GC.
+  local texts = collectTexts(host.WidgetTree.RootWidget, {}, 0)
   local markers = {}
   for _, m in ipairs(C.MENU_MARKER_TEXTS) do markers[m:lower()] = true end
 
@@ -682,7 +704,7 @@ function M.ensureButton()
       local s = lowerText(tb)
       if s and markers[s] then
         local ref, host, root, kind = menuOf(tb)
-        if host and hostOk(host) then found = { tb = tb, ref = ref, host = host, root = root, kind = kind }; break end
+        if host and objPath(host)==id and hostOk(host) then found = { tb = tb, ref = ref, host = host, root = root, kind = kind }; break end
       end
     end
   end
@@ -700,7 +722,7 @@ function M.ensureButton()
   for _, tb in ipairs(texts) do
     if valid(tb) and lowerText(tb) == styleName then
       local r, h2 = menuOf(tb)
-      if h2 and h2 == found.host and valid(r) then ref = r; break end
+      if h2 and objPath(h2)==id and valid(r) then ref = r; break end
     end
   end
 
@@ -728,6 +750,7 @@ function M.ensureButton()
     geom = nil
   end
   attachCorner(widget, geom)
+  S.mainButtonPath, S.mainHostPath = objPath(widget), id
   S.button = widget
   S.alpha, S.fadeHidden, S.lastMove, S.lastPos, S.fadeFails, S.noFade = 1, false, os.time(), nil, 0, false
   local entry = clickable(target, function() useCtx(S.ctxMain); if M.onMods then M.onMods() end end, base, "menu")
@@ -865,6 +888,34 @@ function M.pauseCtx()
   return { host = host, tree = okt and tree or nil, attach = root, kind = kind }
 end
 
+-- Expand the existing pause card once, leaving space for the coin counter.
+local function expandPause(stack, root)
+  local node, card = stack, nil
+  for _ = 1, 12 do
+    if not valid(node) or objPath(node) == objPath(root) then break end
+    if isA(node, "/Script/UMG.Border") or isA(node, "/Script/UMG.Overlay")
+        or isA(node, "/Script/UMG.SizeBox") then card = node end
+    local slot = node.Slot
+    if valid(slot) and isA(slot, "/Script/UMG.CanvasPanelSlot") then
+      local size, anchors = slot:GetSize(), slot:GetAnchors()
+      if anchors.Minimum.Y == anchors.Maximum.Y and size.Y >= 450 and size.Y <= 880
+          and size.X > 0 and size.X < size.Y and not slot:GetAutoSize() then
+        local pos, alignment = slot:GetPosition(), slot:GetAlignment()
+        local extra = size.Y * 0.09
+        slot:SetSize({X=size.X, Y=size.Y+extra})
+        slot:SetPosition({X=pos.X, Y=pos.Y+extra*(alignment.Y-0.32)})
+        return
+      end
+      break
+    end
+    node = node:GetParent()
+  end
+  if card then
+    card:SetRenderTransformPivot({X=0.5,Y=0.32})
+    card:SetRenderScale({X=1,Y=1.09})
+  end
+end
+
 local function mirrorPause()
   local ref, mine = resolve(S.pauseRefPath), resolve(S.pauseBtnPath)
   if not (ref and mine) then return false end
@@ -967,6 +1018,7 @@ function M.ensurePause()
               local mine = createGameButton(host, ref)
               if not mine then return false end
               if insertAfter(container, ref, mine) then
+                try("pause height", function() expandPause(container, root) end)
                 S.pauseBtnPath, S.pauseRefPath, S.pauseHostPath = objPath(mine), objPath(ref), objPath(host)
                 S.pauseVis, S.pauseOp = nil, nil
                 local entry = clickable(nil, function()
