@@ -6,7 +6,7 @@ local M = {}
 local C, Log
 local S = {
   host = nil, tree = nil, attach = nil, attachKind = nil,
-  button = nil, buttonClick = nil, panel = nil,
+  panel = nil, mode = "menu",
   open = false, clicks = {}, selected = nil, tex = {},
   refFont = nil, refFontSize = nil, refColor = nil, brush = nil,
 }
@@ -148,22 +148,24 @@ local function clickable(inner, fn, baseColor, group)
 end
 
 local function setColor(entry, hovered)
-  if valid(entry.w) and not entry.notint then
-    try("hover", function() entry.w:SetBrushColor(hovered and entry.hov or entry.base) end)
+  if not entry.notint then
+    local w = entryWidget(entry)
+    if w then try("hover", function() w:SetBrushColor(hovered and entry.hov or entry.base) end) end
   end
 end
 
 local function isActive(e)
+  if e.owner == "main" and S.mode ~= "menu" then return false end
   if S.open and valid(S.panel) then return e.group == "panel" or e.group == "detail" end
   return e.group == "menu"
 end
 
 -- Fade the button out after a few idle seconds and bring it back when the mouse moves,
 -- like the game's own menu buttons.
-local function mousePos()
+local function mousePos(host)
   local ok, p = pcall(function()
     local lib = StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")
-    local v = lib:GetMousePositionOnViewport((S.ctxMain and S.ctxMain.host) or S.host)
+    local v = lib:GetMousePositionOnViewport(host)
     return { x = v.X, y = v.Y }
   end)
   if ok and p and type(p.x) == "number" and type(p.y) == "number" then return p end
@@ -171,17 +173,20 @@ end
 
 local function fadeTick()
   local secs = C.IDLE_FADE_SECONDS
-  if not secs or secs <= 0 or S.noFade or not valid(S.button) then return end
+  if S.mode ~= "menu" or not secs or secs <= 0 or S.noFade or not S.mainButtonPath then return end
+  local host = resolve(S.mainHostPath)
+  local button = host and resolve(S.mainButtonPath)
+  if not button then return end
   local now = os.time()
   S.lastMove = S.lastMove or now
   if S.open then S.lastMove = now; S.lastPos = nil; return end
-  local p = mousePos()
+  local p = mousePos(host)
   if not p then
     S.fadeFails = (S.fadeFails or 0) + 1
     if S.fadeFails > 20 then
       S.noFade = true
       Log("Couldn't read the mouse position; the mods button won't fade.")
-      try("op", function() S.button:SetRenderOpacity(1); S.button:SetVisibility(0) end)
+      try("op", function() button:SetRenderOpacity(1); button:SetVisibility(0) end)
     end
     return
   end
@@ -192,11 +197,11 @@ local function fadeTick()
   if a < target then a = math.min(1, a + 0.2) elseif a > target then a = math.max(0, a - 0.05) end
   if a ~= S.alpha then
     S.alpha = a
-    try("opacity", function() S.button:SetRenderOpacity(a) end)
+    try("opacity", function() button:SetRenderOpacity(a) end)
     local hidden = (a < 0.05 and target == 0)
     if hidden ~= S.fadeHidden then
       S.fadeHidden = hidden
-      try("vis", function() S.button:SetVisibility(hidden and 3 or 0) end)
+      try("vis", function() button:SetVisibility(hidden and 3 or 0) end)
     end
   end
 end
@@ -249,6 +254,17 @@ end
 
 local function useCtx(c)
   if c and valid(c.host) then S.host, S.tree, S.attach, S.attachKind = c.host, c.tree, c.attach, c.kind end
+end
+
+function M.setMenuMode(mode)
+  S.mode = mode
+  if mode ~= "loading" then return end
+  -- Never call RemoveFromParent or even IsValid on the retiring widget tree.
+  -- Keep only title paths so cancellation can reuse a still-attached button.
+  S.panel, S.open, S.host, S.tree, S.attach, S.attachKind = nil, false, nil, nil, nil, nil
+  S.items, S.detail, S.detailScroll, S.listScroll, S.refFont = nil, nil, nil, nil, nil
+  S.pauseShown = false
+  dropClicks("panel"); dropClicks("detail")
 end
 
 -- textures -------------------------------------------------------------------
@@ -598,7 +614,7 @@ local function hostOk(host, cls)
   cls = cls or C.MENU_HOST_CLASS
   if cls and className(host) ~= cls then return false end
   local ok, vis = pcall(function() return host:GetVisibility() end)
-  return (not ok) or vis == 0 or vis == 3 or vis == 4
+  return ok and (vis == 0 or vis == 3 or vis == 4)
 end
 
 local function harvestFont(tb)
@@ -673,22 +689,47 @@ local function currentTitle()
   end
 end
 
+local function titleContext()
+  if S.mode ~= "menu" then return end
+  local host = resolve(S.mainHostPath)
+  if not host or not resolve(S.mainButtonPath) then return end
+  local root, kind = rootKind(host)
+  if root then return {host=host, tree=host.WidgetTree, attach=root, kind=kind} end
+end
+
+local function relabel(path, title)
+  if not ExecuteWithDelay or not path then return end
+  local function run()
+    ExecuteInGameThread(function()
+      local mode = M.menuMode()
+      if mode == "loading" or (title and mode ~= "menu") then return end
+      if (title and path == S.mainButtonPath) or (not title and path == S.pauseBtnPath) then
+        setLabel(resolve(path))
+      end
+    end)
+  end
+  ExecuteWithDelay(300, run)
+  ExecuteWithDelay(1500, run)
+end
+
 function M.ensureButton()
+  if S.mode ~= "menu" then return false end
   local host = currentTitle()
   local id = host and objPath(host)
-  if S.button then
-    local b = resolve(S.mainButtonPath) or (valid(S.button) and S.button)
+  if S.mainButtonPath then
+    local b
+    if id and id == S.mainHostPath then b = resolve(S.mainButtonPath) end
     local ok, attached = pcall(function()
-      return b and id and id == S.mainHostPath and valid(b:GetParent())
-        and objPath(b:GetParent()) == objPath(host.WidgetTree.RootWidget)
+      local parent = b and b:GetParent()
+      return valid(parent) and objPath(parent) == objPath(host.WidgetTree.RootWidget)
     end)
     if ok and attached then return true end
-    if b then pcall(function() b:RemoveFromParent() end) end
-    if S.ctxMain and S.attach == S.ctxMain.attach then
+    if ok and b then pcall(function() b:RemoveFromParent() end) end
+    if S.titlePanel then
       S.panel, S.open = nil, false
       dropClicks("panel"); dropClicks("detail")
     end
-    S.button, S.ctxMain, S.mainButtonPath, S.mainHostPath = nil, nil, nil, nil
+    S.mainButtonPath, S.mainHostPath = nil, nil
     dropOwner("main")
   end
   if not id then return false end
@@ -727,7 +768,6 @@ function M.ensureButton()
   end
 
   S.host, S.tree, S.attach, S.attachKind = found.host, found.host.WidgetTree, found.root, found.kind
-  S.ctxMain = { host = found.host, tree = found.host.WidgetTree, attach = found.root, kind = found.kind }
   harvestFont(found.tb)
 
   -- geometry of the button we copy (size), so the copy is the same size
@@ -751,24 +791,27 @@ function M.ensureButton()
   end
   attachCorner(widget, geom)
   S.mainButtonPath, S.mainHostPath = objPath(widget), id
-  S.button = widget
+  S.host, S.tree, S.attach, S.attachKind = nil, nil, nil, nil
   S.alpha, S.fadeHidden, S.lastMove, S.lastPos, S.fadeFails, S.noFade = 1, false, os.time(), nil, 0, false
-  local entry = clickable(target, function() useCtx(S.ctxMain); if M.onMods then M.onMods() end end, base, "menu")
+  local targetPath = objPath(target)
+  local entry = clickable(nil, function()
+    local ctx = titleContext()
+    if ctx then useCtx(ctx); S.titlePanel=true; if M.onMods then M.onMods() end end
+  end, base, "menu")
+  entry.resolve = function() return resolve(targetPath) end
   entry.owner = "main"
   if target == widget then entry.notint = true end
   -- the game's button may reset its label when it is first constructed; set it again shortly after
-  if ExecuteWithDelay then
-    ExecuteWithDelay(300, function() ExecuteInGameThread(function() setLabel(S.button) end) end)
-    ExecuteWithDelay(1500, function() ExecuteInGameThread(function() setLabel(S.button) end) end)
-  end
+  relabel(S.mainButtonPath, true)
   Log("Added the mods button to the main menu (" .. found.kind .. ", host " .. className(found.host) .. ").")
   return true
 end
 
 function M.hasMenu()
   local pc = M.pauseCtx and M.pauseCtx()
-  if pc then useCtx(pc); return true end
-  if valid(S.button) and S.ctxMain and valid(S.ctxMain.host) then useCtx(S.ctxMain); return true end
+  if pc then useCtx(pc); S.titlePanel=false; return true end
+  local ctx = titleContext()
+  if ctx then useCtx(ctx); S.titlePanel=true; return true end
   return false
 end
 
@@ -1023,16 +1066,13 @@ function M.ensurePause()
                 S.pauseVis, S.pauseOp = nil, nil
                 local entry = clickable(nil, function()
                   local pc = M.pauseCtx()
-                  if pc then useCtx(pc); if M.onMods then M.onMods() end end
+                  if pc then useCtx(pc); S.titlePanel=false; if M.onMods then M.onMods() end end
                 end, { R = 1, G = 1, B = 1, A = 1 }, "menu")
                 local bpath = S.pauseBtnPath
                 entry.resolve = function() return resolve(S.pauseBtnPath) end
                 entry.owner = "pause"
                 entry.notint = true
-                if ExecuteWithDelay then
-                  ExecuteWithDelay(300, function() ExecuteInGameThread(function() setLabel(resolve(bpath)) end) end)
-                  ExecuteWithDelay(1500, function() ExecuteInGameThread(function() setLabel(resolve(bpath)) end) end)
-                end
+                relabel(bpath, false)
                 Log("Added the mods button to the pause menu.")
                 return true
               else
