@@ -147,15 +147,60 @@ local function toggle()
   elseif Ui.hasMenu() then Ui.onMods() end
 end
 
--- keep the menu button alive
+-- The title can still look visible for several seconds after the game starts
+-- loading. Observe the existing room helper on the game thread before touching
+-- any UMG object. A previous crashed process can leave all three files behind.
+local roomDir = MOD_DIR and MOD_DIR:match("^(.*)/[^/]+$")
+local function roomLine(name)
+  if not roomDir then return "" end
+  local file = io.open(roomDir .. "/LUTTNet/room." .. name, "rb")
+  if not file then return "" end
+  local line = file:read("*l")
+  file:close()
+  return line or ""
+end
+local beat, lastBeat, nextCheck = roomLine("beat"), nil, 0
+local mode = "menu"
+local function menuMode(force)
+  local now = os.clock()
+  if not force and now < nextCheck then return mode end
+  nextCheck = now + 0.20
+  local pulse = roomLine("beat")
+  if pulse ~= "" and pulse ~= beat then beat, lastBeat = pulse, now end
+  local nextMode = "menu"
+  if lastBeat and now - lastBeat <= 25 then
+    local session, phase = roomLine("status"):match("^(%d+%-%d+)\t(%w+)\t")
+    local live, state = roomLine("live"):match("^(%d+%-%d+)\t(%w+)")
+    if session and session == live and session == beat:match("^([^\t]+)") then
+      if phase == "loading" or (phase == "solo" and state ~= "play") then
+        nextMode = "loading"
+      elseif phase ~= "idle" and (state == "play" or state == "opened") then
+        nextMode = "playing"
+      end
+    else
+      -- A concurrent file replacement is not evidence of a return to title.
+      nextMode = mode
+    end
+  end
+  if mode ~= nextMode then
+    mode = nextMode
+    Ui.setMenuMode(mode)
+  end
+  return mode
+end
+Ui.menuMode = menuMode
+
 -- Keep at most one game-thread task per timer, including during loading screens.
-local function pollEvery(ms, work)
+local function pollEvery(ms, work, titleOnly)
   local pending = false
   LoopAsync(ms, function()
     if pending then return false end
     pending = true
     local queued, reason = pcall(ExecuteInGameThread, function()
-      local ok, err = pcall(work)
+      local ok, err = pcall(function()
+        local current = menuMode(titleOnly)
+        if current ~= "loading" and (not titleOnly or current == "menu") then work() end
+      end)
       pending = false
       if not ok then Log("timer " .. ms .. "ms: " .. tostring(err)) end
     end)
@@ -172,7 +217,7 @@ pollEvery(Config.POLL_MS, function()
     local ok, err = pcall(Ui.ensureButton)
     Trace("ensureButton end")
     if not ok then Log("ensureButton: " .. tostring(err)) end
-end)
+end, true)
 
 -- pause menu button (checked often so it is there as soon as the menu opens)
 pollEvery(400, function()
@@ -189,21 +234,22 @@ end)
 
 local function key(name, fallback) return (Key and Key[name]) or fallback end
 
-RegisterKeyBind(key("LEFT_MOUSE_BUTTON", 0x01), function()
-  ExecuteInGameThread(function() pcall(Ui.click) end)
-end)
-RegisterKeyBind(key(Config.KEY_TOGGLE, 0x79), function() ExecuteInGameThread(toggle) end)
-RegisterKeyBind(key("ESCAPE", 0x1B), function()
-  ExecuteInGameThread(function() if Ui.isOpen() then Ui.close() end end)
-end)
-RegisterKeyBind(key("DOWN_ARROW", 0x28), function() ExecuteInGameThread(function() Ui.scroll(160) end) end)
-RegisterKeyBind(key("UP_ARROW", 0x26), function() ExecuteInGameThread(function() Ui.scroll(-160) end) end)
-RegisterKeyBind(key(Config.KEY_DUMP, 0x7A), function()
-  ExecuteInGameThread(function()
+local function bind(k, fn)
+  RegisterKeyBind(k, function()
+    ExecuteInGameThread(function()
+      if menuMode() ~= "loading" then fn() end
+    end)
+  end)
+end
+bind(key("LEFT_MOUSE_BUTTON", 0x01), function() pcall(Ui.click) end)
+bind(key(Config.KEY_TOGGLE, 0x79), toggle)
+bind(key("ESCAPE", 0x1B), function() if Ui.isOpen() then Ui.close() end end)
+bind(key("DOWN_ARROW", 0x28), function() Ui.scroll(160) end)
+bind(key("UP_ARROW", 0x26), function() Ui.scroll(-160) end)
+bind(key(Config.KEY_DUMP, 0x7A), function()
     local ok, err = pcall(Ui.dump, (MOD_DIR or ".") .. "/menu_dump.txt")
     if not ok then Log("dump failed: " .. tostring(err)) end
-  end)
 end)
 
-Log("build: pause-button v11 (path handles), mod folder = " .. tostring(MOD_DIR))
+Log("build: 1.1, mod folder = " .. tostring(MOD_DIR))
 Log("Loaded. The 'mods' button appears on the main menu (" .. Config.KEY_TOGGLE .. " also opens it).")
