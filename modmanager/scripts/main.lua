@@ -190,20 +190,24 @@ local function menuMode(force)
 end
 Ui.menuMode = menuMode
 
--- Keep at most one game-thread task per timer, including during loading screens.
+-- Keep each poll on the game thread. On older UE4SS, allow only one
+-- outstanding dispatch per timer, including during loading screens.
 local function pollEvery(ms, work, titleOnly)
   local pending = false
+  local function poll()
+    local ok, err = pcall(function()
+      local current = menuMode(titleOnly)
+      if current ~= "loading" and (not titleOnly or current == "menu") then work() end
+    end)
+    pending = false
+    if not ok then Log("timer " .. ms .. "ms: " .. tostring(err)) end
+    return false
+  end
+  if type(LoopInGameThreadWithDelay) == "function" and pcall(LoopInGameThreadWithDelay, ms, poll) then return end
   LoopAsync(ms, function()
     if pending then return false end
     pending = true
-    local queued, reason = pcall(ExecuteInGameThread, function()
-      local ok, err = pcall(function()
-        local current = menuMode(titleOnly)
-        if current ~= "loading" and (not titleOnly or current == "menu") then work() end
-      end)
-      pending = false
-      if not ok then Log("timer " .. ms .. "ms: " .. tostring(err)) end
-    end)
+    local queued, reason = pcall(ExecuteInGameThread, poll)
     if not queued then
       pending = false
       Log("queue " .. ms .. "ms: " .. tostring(reason))
@@ -253,5 +257,5 @@ if Config.KEY_DUMP and Key and Key[Config.KEY_DUMP] then
   end)
 end
 
-Log("build: 1.1.2, mod folder = " .. tostring(MOD_DIR))
+Log("build: 1.1.3, mod folder = " .. tostring(MOD_DIR))
 Log("Loaded. The 'mods' button appears on the main menu (" .. Config.KEY_TOGGLE .. " also opens it).")
