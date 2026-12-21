@@ -27,7 +27,7 @@ return {
 
   -- Keys -----------------------------------------------------------------------
   KEY_TOGGLE = "F10",   -- open/close the manager (only while the main menu is up)
-  KEY_DUMP = "F11",     -- writes menu_dump.txt next to main.lua's mod folder (for debugging the menu hookup)
+  KEY_DUMP = false,     -- leave F11 to the game. Set a key name only for menu diagnostics.
 
   -- Colours (sRGB hex, sampled from the game's menu) ----------------------------
   PAL = {

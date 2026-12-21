@@ -246,10 +246,12 @@ bind(key(Config.KEY_TOGGLE, 0x79), toggle)
 bind(key("ESCAPE", 0x1B), function() if Ui.isOpen() then Ui.close() end end)
 bind(key("DOWN_ARROW", 0x28), function() Ui.scroll(160) end)
 bind(key("UP_ARROW", 0x26), function() Ui.scroll(-160) end)
-bind(key(Config.KEY_DUMP, 0x7A), function()
+if Config.KEY_DUMP and Key and Key[Config.KEY_DUMP] then
+  bind(Key[Config.KEY_DUMP], function()
     local ok, err = pcall(Ui.dump, (MOD_DIR or ".") .. "/menu_dump.txt")
     if not ok then Log("dump failed: " .. tostring(err)) end
-end)
+  end)
+end
 
-Log("build: 1.1.1, mod folder = " .. tostring(MOD_DIR))
+Log("build: 1.1.2, mod folder = " .. tostring(MOD_DIR))
 Log("Loaded. The 'mods' button appears on the main menu (" .. Config.KEY_TOGGLE .. " also opens it).")

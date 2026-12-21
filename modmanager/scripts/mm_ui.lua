@@ -657,14 +657,14 @@ end
 
 local function collectTexts(w, out, depth)
   if depth > 14 or not valid(w) then return out end
-  if lowerText(w) ~= nil then out[#out + 1] = w end
-  local oku, tree = pcall(function() return w.WidgetTree end)
-  if oku and valid(tree) then collectTexts(tree.RootWidget, out, depth + 1) end
-  local okc, n = pcall(function() return w:GetChildrenCount() end)
-  if okc and type(n) == "number" then
-    for i = 0, n - 1 do
-      local okx, ch = pcall(function() return w:GetChildAt(i) end)
-      if okx then collectTexts(ch, out, depth + 1) end
+  if isA(w, "/Script/UMG.TextBlock") then
+    out[#out + 1] = w
+  elseif isA(w, "/Script/UMG.UserWidget") then
+    local tree = w.WidgetTree
+    if valid(tree) then collectTexts(tree.RootWidget, out, depth + 1) end
+  elseif isA(w, "/Script/UMG.PanelWidget") then
+    for i = 0, w:GetChildrenCount() - 1 do
+      collectTexts(w:GetChildAt(i), out, depth + 1)
     end
   end
   return out
@@ -726,21 +726,6 @@ local function titleContext()
   if root then return {host=host, tree=host.WidgetTree, attach=root, kind=kind} end
 end
 
-local function relabel(path, title)
-  if not ExecuteWithDelay or not path then return end
-  local function run()
-    ExecuteInGameThread(function()
-      local mode = M.menuMode()
-      if mode == "loading" or (title and mode ~= "menu") then return end
-      if (title and path == S.mainButtonPath) or (not title and path == S.pauseBtnPath) then
-        setLabel(resolve(path))
-      end
-    end)
-  end
-  ExecuteWithDelay(300, run)
-  ExecuteWithDelay(1500, run)
-end
-
 function M.ensureButton()
   if S.mode ~= "menu" then return false end
   local host = currentTitle()
@@ -752,7 +737,10 @@ function M.ensureButton()
       local parent = b and b:GetParent()
       return valid(parent) and objPath(parent) == objPath(host.WidgetTree.RootWidget)
     end)
-    if ok and attached then return true end
+    if ok and attached then
+      if S.titleLabelPending then setLabel(b); S.titleLabelPending=nil end
+      return true
+    end
     if ok and b then pcall(function() b:RemoveFromParent() end) end
     if S.titlePanel then
       S.panel, S.open = nil, false
@@ -831,7 +819,7 @@ function M.ensureButton()
   entry.owner = "main"
   if target == widget then entry.notint = true end
   -- the game's button may reset its label when it is first constructed; set it again shortly after
-  relabel(S.mainButtonPath, true)
+  S.titleLabelPending=true
   Log("Added the mods button to the main menu (" .. found.kind .. ", host " .. className(found.host) .. ").")
   return true
 end
@@ -912,8 +900,8 @@ end
 
 local function findContainer(w, target, depth)
   if depth > 14 or not valid(w) then return nil end
-  local okc, n = pcall(function() return w:GetChildrenCount() end)
-  if okc and type(n) == "number" then
+  if isA(w, "/Script/UMG.PanelWidget") then
+    local n = w:GetChildrenCount()
     for i = 0, n - 1 do
       local okx, ch = pcall(function() return w:GetChildAt(i) end)
       if okx and valid(ch) then
@@ -923,8 +911,9 @@ local function findContainer(w, target, depth)
       end
     end
   end
-  local oku, tree = pcall(function() return w.WidgetTree end)
-  if oku and valid(tree) then return findContainer(tree.RootWidget, target, depth + 1) end
+  if isA(w, "/Script/UMG.UserWidget") and valid(w.WidgetTree) then
+    return findContainer(w.WidgetTree.RootWidget, target, depth + 1)
+  end
   return nil
 end
 
@@ -1043,6 +1032,7 @@ function M.ensurePause()
   local nname = newest and objPath(newest)
   if S.pauseBtnPath then
     if nname and S.pauseHostPath == nname and resolve(S.pauseBtnPath) and resolve(S.pauseRefPath) then
+      if S.pauseLabelPending then setLabel(resolve(S.pauseBtnPath)); S.pauseLabelPending=nil end
       return mirrorPause()
     end
     -- a newer menu exists (or ours was destroyed): forget the old button without touching it
@@ -1089,11 +1079,10 @@ function M.ensurePause()
                   local pc = M.pauseCtx()
                   if pc then useCtx(pc); S.titlePanel=false; if M.onMods then M.onMods() end end
                 end, { R = 1, G = 1, B = 1, A = 1 }, "menu")
-                local bpath = S.pauseBtnPath
                 entry.resolve = function() return resolve(S.pauseBtnPath) end
                 entry.owner = "pause"
                 entry.notint = true
-                relabel(bpath, false)
+                S.pauseLabelPending=true
                 Log("Added the mods button to the pause menu.")
                 return true
               else
@@ -1137,10 +1126,10 @@ function M.dump(path)
       pcall(function() line = line .. "  brush=" .. tostring(w.Brush.ResourceObject:GetFullName()) end)
     end
     out[#out + 1] = line
-    local oku, tree = pcall(function() return w.WidgetTree end)
-    if oku and valid(tree) then walk(tree.RootWidget, depth + 1) end
-    local okc, n = pcall(function() return w:GetChildrenCount() end)
-    if okc and n then
+    if isA(w, "/Script/UMG.UserWidget") and valid(w.WidgetTree) then
+      walk(w.WidgetTree.RootWidget, depth + 1)
+    elseif isA(w, "/Script/UMG.PanelWidget") then
+      local n = w:GetChildrenCount()
       for i = 0, n - 1 do
         local okx, ch = pcall(function() return w:GetChildAt(i) end)
         if okx then walk(ch, depth + 1) end
