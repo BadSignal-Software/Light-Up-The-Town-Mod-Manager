@@ -34,7 +34,7 @@ local function obj(name,kind)
     function o:GetFullName() return "Widget "..name end
     function o:GetClass() return self end
     function o:GetFName() return {ToString=function() return kind end} end
-    function o:IsA(c) return c=="/Script/UMG."..kind end
+    function o:IsA(c) return c=="/Script/UMG."..kind or (kind=="CanvasPanel" and c=="/Script/UMG.PanelWidget") end
     function o:GetOuter() return self.outer end
     function o:GetParent() return self.outer end
     function o:GetVisibility() return 0 end
@@ -57,6 +57,8 @@ local function title(id)
     function label:GetText() return {ToString=function() return "New Game" end} end
     host.WidgetTree=obj("tree"..id,"WidgetTree")
     host.WidgetTree.RootWidget=root
+    ref.WidgetTree=obj("buttontree"..id,"WidgetTree")
+    ref.WidgetTree.RootWidget=label
     root.child,ref.outer,ref.child,label.outer=ref,host,label,ref
 end
 title(1)
@@ -84,7 +86,8 @@ local function tick(dt)
     flush()
 end
 tick(1)
-assert(created==1 and #delays==2,"stale files blocked the main menu")
+assert(created==1 and #delays==0,"menu creation must not leave delayed callbacks")
+assert(not keys[0x7A],"F11 belongs to the game")
 local start=accesses
 local count=pauses
 -- Queue work on the old screen. The helper changes phase before it executes.
