@@ -26,8 +26,37 @@ local function objPath(o)
   if ok and type(n) == "string" then return (n:gsub("^%S+%s+", "")) end
 end
 
+-- Never ask the global path resolver to walk a retired pause WidgetTree.
+-- Resolve just these three widget types from the live menu. Store names
+-- only, since touching a wrapper after map travel can itself crash UE4SS.
+local function activePause()
+  local all = FindAllOf(C.PAUSE_HOST_CLASS) or {}
+  for i = #all, 1, -1 do
+    local w = all[i]
+    if valid(w) then
+      local ok, active = pcall(function() return w:IsActivated() end)
+      if ok and active == false then return end
+      local v = w:GetVisibility()
+      if v == 0 or v == 3 or v == 4 then return w end
+      return
+    end
+  end
+end
+
 local function resolve(path)
   if not path then return nil end
+  local kind = S.pauseTypes and S.pauseTypes[path]
+  if kind or path == S.pauseHostPath or path:find("Widget_Pause_C",1,true) then
+    local host = activePause()
+    if not host or objPath(host) ~= S.pauseHostPath then return nil end
+    if path == S.pauseHostPath then return host end
+    if kind then
+      for _,w in ipairs(FindAllOf(kind) or {}) do
+        if valid(w) and objPath(w) == path then return w end
+      end
+    end
+    return nil
+  end
   local ok, o = pcall(StaticFindObject, path)
   if ok and o ~= nil and valid(o) then return o end
   return nil
@@ -1010,25 +1039,16 @@ function M.ensurePause()
   pcall(pauseWatch)
   -- The game builds a brand-new pause widget every time the menu opens and leaves the old ones lying
   -- around, so the live menu is always the newest one (last in the list).
-  local all = FindAllOf(C.PAUSE_HOST_CLASS)
-  local newest, nname
-  if all then
-    for i = #all, 1, -1 do
-      if valid(all[i]) then
-        newest = all[i]
-        nname = objPath(newest)
-        break
-      end
-    end
-  end
+  local newest = activePause()
+  local nname = newest and objPath(newest)
   if S.pauseBtnPath then
-    if resolve(S.pauseHostPath) and resolve(S.pauseBtnPath) and resolve(S.pauseRefPath)
-       and (not nname or S.pauseHostPath == nname) then
+    if nname and S.pauseHostPath == nname and resolve(S.pauseBtnPath) and resolve(S.pauseRefPath) then
       return mirrorPause()
     end
     -- a newer menu exists (or ours was destroyed): forget the old button without touching it
     if reopenLogs < 20 then reopenLogs = reopenLogs + 1; Log("pause: new menu instance; building the button there") end
     S.pauseBtnPath, S.pauseRefPath, S.pauseHostPath = nil, nil, nil
+    S.pauseTypes = nil
     S.pauseVis, S.pauseOp, S.pauseShown = nil, nil, false
     dropOwner("pause")
   end
@@ -1063,6 +1083,7 @@ function M.ensurePause()
               if insertAfter(container, ref, mine) then
                 try("pause height", function() expandPause(container, root) end)
                 S.pauseBtnPath, S.pauseRefPath, S.pauseHostPath = objPath(mine), objPath(ref), objPath(host)
+                S.pauseTypes = {[S.pauseBtnPath]=className(mine), [S.pauseRefPath]=className(ref)}
                 S.pauseVis, S.pauseOp = nil, nil
                 local entry = clickable(nil, function()
                   local pc = M.pauseCtx()
