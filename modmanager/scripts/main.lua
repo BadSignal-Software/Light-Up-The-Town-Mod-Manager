@@ -251,5 +251,5 @@ bind(key(Config.KEY_DUMP, 0x7A), function()
     if not ok then Log("dump failed: " .. tostring(err)) end
 end)
 
-Log("build: 1.1, mod folder = " .. tostring(MOD_DIR))
+Log("build: 1.1.1, mod folder = " .. tostring(MOD_DIR))
 Log("Loaded. The 'mods' button appears on the main menu (" .. Config.KEY_TOGGLE .. " also opens it).")
